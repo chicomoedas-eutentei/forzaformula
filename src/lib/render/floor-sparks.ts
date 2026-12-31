@@ -225,6 +225,8 @@ export class FloorSparks {
   private readonly slope = { x: 0, z: 0 };
   /** Whether the last frame had a car: the first frame it has one again only drains its window */
   private attached = false;
+  private tunedClearanceM = SPARK_CLEARANCE_M;
+  private tunedGain = 1;
 
   /** `camera`: the view the scene is drawn from, whose own motion the streaks are seen against */
   constructor(private readonly camera: THREE.Camera | null = null) {
@@ -238,14 +240,28 @@ export class FloorSparks {
     this.streaks.frustumCulled = false;
   }
 
+  /** Optional visual tuning override (defaults remain SPARK_CLEARANCE_M and 1.0). */
+  setTuning(clearanceM: number, gain: number): void {
+    this.tunedClearanceM = Number.isFinite(clearanceM) ? Math.max(0, clearanceM) : SPARK_CLEARANCE_M;
+    this.tunedGain = Number.isFinite(gain) ? Math.max(0, gain) : 1;
+  }
+
   /**
    * Emits from `car` where its plank touched since the last call (null: nothing emits) and moves the sparks already in
    * the air. `body`: the drawn body's plank ends, when its plank is not at the vehicle model's probe points. `ground`: the
    * road they fly over (null: it goes on as steep as the car stands)
    */
-  update(dt: number, car: SparkingCar | null, body: DrawnPlank | null = null, ground: GroundQuery | null = null): void {
+  update(
+    dt: number,
+    car: SparkingCar | null,
+    body: DrawnPlank | null = null,
+    ground: GroundQuery | null = null,
+    opts?: { clearanceM?: number; gain?: number },
+  ): void {
     let emitted = 0;
     const c = car?.telemetry.plankContact;
+    const clearanceM = opts?.clearanceM !== undefined ? Math.max(0, opts.clearanceM) : this.tunedClearanceM;
+    const gain = opts?.gain !== undefined && Number.isFinite(opts.gain) ? Math.max(0, opts.gain) : this.tunedGain;
     // Back from a menu, a replay or a car with no sparks, the window holds whatever the plank did meanwhile: the first
     // frame drains it unread, so an old strike does not burst out at once
     const returning = !!car && !this.attached;
@@ -256,10 +272,18 @@ export class FloorSparks {
       if (fxTest("sparks")) window = this.fxTestWindow(c, dt);
       if (window?.outline && window.outline.count > 0) {
         // The plank's outline: the skids, where they are on the road
-        const total = outlineSparkCounts(window, car.vxMs, SPARK_CLEARANCE_M, _outlineCounts);
+        let total = outlineSparkCounts(window, car.vxMs, clearanceM, _outlineCounts);
+        if (gain !== 1 && total > 0) {
+          for (let k = 0; k < _outlineCounts.length; k++) _outlineCounts[k] *= gain;
+          total *= gain;
+        }
         if (total > 0) emitted = this.emitOutline(car, window, body, ground, Math.min(1, MAX_SPARKS_PER_FRAME / total));
       } else if (window && window.count > 0) {
-        const total = plankSparkCounts(window, car.vxMs, SPARK_CLEARANCE_M, _counts);
+        let total = plankSparkCounts(window, car.vxMs, clearanceM, _counts);
+        if (gain !== 1 && total > 0) {
+          for (let k = 0; k < _counts.length; k++) _counts[k] *= gain;
+          total *= gain;
+        }
         if (total > 0) emitted = this.emit(car, window, body, ground);
       }
     }

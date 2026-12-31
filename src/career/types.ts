@@ -64,6 +64,7 @@ export interface EraConfig {
   seasonYear: number;
   baseChassisId: BaseChassisId;
   hudTheme: HudThemeId;
+  defaultHudTheme: HudThemeId;
   defaultTrackIds: readonly string[];
   rules: EraRegulations;
 }
@@ -352,6 +353,33 @@ export interface RoundDriverResult {
   gridPenaltyApplied: number;
 }
 
+export interface DriverLapDebriefSample {
+  lap: number;
+  lapTimeS: number;
+  /** 0..1 wear fraction at end of lap */
+  tyreWear: number;
+  compound: CareerTyreCompound;
+  pitStop?: boolean;
+}
+
+export interface RoundDebriefData {
+  totalLaps: number;
+  playerDriverId: string;
+  playerCode: string;
+  teammateDriverId: string | null;
+  teammateCode: string | null;
+  playerLaps: DriverLapDebriefSample[];
+  teammateLaps: DriverLapDebriefSample[];
+  playerBestLapS: number | null;
+  teammateBestLapS: number | null;
+  playerAvgLapS: number | null;
+  teammateAvgLapS: number | null;
+  playerEndTyreWear: number;
+  teammateEndTyreWear: number;
+  playerStops: number;
+  teammateStops: number;
+}
+
 export interface CompletedRoundSummary {
   seasonNumber: number;
   roundIndex: number;
@@ -359,6 +387,7 @@ export interface CompletedRoundSummary {
   weather: 'dry' | 'wet';
   technicalDirectiveIssuedId: string | null;
   results: RoundDriverResult[];
+  debrief?: RoundDebriefData;
 }
 
 export type CareerTyreCompound =

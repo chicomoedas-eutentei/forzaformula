@@ -6123,6 +6123,16 @@ export class AiOpponentField implements AiRace {
     for (let i = 0; i < 4; i++) p.wheelRPMs[i] = wheelRpmOf(sim.wheels[i].spinVel);
     // The skid marks and the surface each tyre is on, for the track's state map (read only)
     fillWheelFx(sim.wheels, (p.wheelFx ??= { mark: [0, 0, 0, 0], surface: [0, 0, 0, 0] }));
+    if (car.activeMistake && car.activeMistake.kind === 'lockup') {
+      const mm = mistakeModifiersAt(car.activeMistake, this.raceTimeS);
+      p.lockupSmoke = mm.active ? Math.min(1, Math.max(0.35, car.activeMistake.severity)) : 0;
+      if (p.lockupSmoke > 0.05 && p.wheelFx) {
+        p.wheelFx.mark[0] = Math.max(p.wheelFx.mark[0], p.lockupSmoke * 0.65);
+        p.wheelFx.mark[1] = Math.max(p.wheelFx.mark[1], p.lockupSmoke * 0.65);
+      }
+    } else {
+      p.lockupSmoke = 0;
+    }
     p.throttle = sim.telemetry.throttle;
     p.brake = sim.telemetry.brake;
     p.trackS = sim.sMeters;

@@ -187,21 +187,34 @@ vec3 gt7ToneMapSdr(vec3 linearRec709) {
  * `postprocessing` Effect applying GT7 tone mapping inside the merged terminal `EffectPass`.
  * Syncs its exposure uniform from `renderer.toneMappingExposure` every frame.
  */
+import { ACES_FILMIC_CALIBRATED_GLSL } from "./f1-visual-enhancer";
+
 export class Gt7ToneMappingEffect extends Effect {
   constructor(initialExposure = 1.0) {
     super(
       "Gt7ToneMappingEffect",
       /* glsl */ `
 uniform float uGt7Exposure;
+uniform float uUseAces;
 ${GT7_TONE_MAPPING_GLSL}
+${ACES_FILMIC_CALIBRATED_GLSL}
 void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor) {
-  outputColor = vec4(gt7ToneMapSdr(inputColor.rgb * uGt7Exposure), inputColor.a);
+  vec3 exposed = inputColor.rgb * uGt7Exposure;
+  vec3 mapped = uUseAces > 0.5 ? acesFilmicCalibrated(exposed) : gt7ToneMapSdr(exposed);
+  outputColor = vec4(mapped, inputColor.a);
 }
 `,
       {
-        uniforms: new Map<string, THREE.Uniform>([["uGt7Exposure", new THREE.Uniform(initialExposure)]]),
+        uniforms: new Map<string, THREE.Uniform>([
+          ["uGt7Exposure", new THREE.Uniform(initialExposure)],
+          ["uUseAces", new THREE.Uniform(0)],
+        ]),
       }
     );
+  }
+
+  setAcesFilmic(on: boolean): void {
+    (this.uniforms.get("uUseAces") as THREE.Uniform<number>).value = on ? 1 : 0;
   }
 
   override update(renderer: THREE.WebGLRenderer): void {

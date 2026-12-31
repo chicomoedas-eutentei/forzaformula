@@ -284,6 +284,10 @@ export interface GoldenHourEnvironment {
   setNearShadows(on: boolean, baseSize: number): void;
   /** Sun shadow cascade reach (m): SHADOW_DISTANCE_M normally, SHADOW_HALF_DISTANCE_M on the `shadows` step-down rung (no recompile) */
   setShadowReach(reachM: number): void;
+  /** Phase 4 preset helper: scales sun shadow map resolution and softness radius without shader recompile. */
+  setShadowMapSize?(size: 1024 | 2048 | 3072, radius: number): void;
+  /** Phase 4 preset helper: adjusts PMREM cube bake resolution and car reflection environment intensity multiplier. */
+  setEnvResolution?(size: 256 | 512, intensityMult: number): void;
   /** Ultra's sky extras (the plan's `moonlight`, `lightning`; WebGPU's physical sky) */
   setUltraSky(extras: UltraSky): void;
   /** Ultra's lightning in the clouds (WebGPU's physical sky; nothing elsewhere) */
@@ -485,6 +489,12 @@ export interface PostFx {
    * WebGPU chain builds its stage for them only then, so the graph is as before while both are off)
    */
   setSpeedFx?(vignette: number, radialBlur: number, armed: boolean): void;
+  /** Phase 4: switches between calibrated ACES Filmic and LibreCorsa's default GT7 curve. */
+  setToneMappingMode?(mode: "aces_filmic" | "gt7"): void;
+  /** Phase 4: era broadcast colour grading (contrast, saturation, warm/cool split). Zero skips work. */
+  setBroadcastGrade?(contrast: number, saturation: number, warmSplit: number): void;
+  /** Phase 4: tunes discreet rain-light / sun bloom per preset. */
+  setBloomTuning?(enabled: boolean, intensity: number, threshold: number): void;
   dispose(): void;
 }
 
@@ -976,8 +986,10 @@ class SkyBaker {
   private readonly groundFill = new THREE.HemisphereLight();
   private pmrem: THREE.PMREMGenerator | null;
   /** The bake scene filmed from the origin, as PMREMGenerator.fromScene would (same size, near and far) */
-  private readonly cubeTarget: THREE.WebGLCubeRenderTarget;
-  private readonly cubeCamera: THREE.CubeCamera;
+  private cubeTarget: THREE.WebGLCubeRenderTarget;
+  private cubeCamera: THREE.CubeCamera;
+  private envSize: 256 | 512 = ENV_SIZE;
+  private readonly isNodeSky: boolean;
   /** The environment map: one target, filtered again in place by every bake */
   private target: THREE.WebGLCubeRenderTarget | null = null;
   private readonly clearColor = new THREE.Color();
@@ -987,6 +999,7 @@ class SkyBaker {
   private physicalSky: THREE.Object3D | null = null;
 
   constructor(private readonly renderer: THREE.WebGLRenderer, nodeSky?: NodeSkyKit) {
+    this.isNodeSky = Boolean(nodeSky);
     this.sky = nodeSky?.createSky(NODE_SKY_LOOK) ?? new Sky();
     this.cubeTarget = nodeSky?.createCubeTarget(ENV_SIZE) ?? new THREE.WebGLCubeRenderTarget(ENV_SIZE, { type: THREE.HalfFloatType, generateMipmaps: false });
     this.cubeCamera = new THREE.CubeCamera(0.1, 1000, this.cubeTarget);
@@ -1007,6 +1020,18 @@ class SkyBaker {
       // Its GGX loop kept a loop on Direct3D (pmrem-loops.ts): unrolled, the bake's compile held the session's build
       loopPmremGgx(this.pmrem);
     }
+  }
+
+  /** Resizes the cube render target for cleaner car paint reflections on High preset (WebGL2 only). */
+  setResolution(size: 256 | 512): boolean {
+    if (this.isNodeSky || this.envSize === size) return false;
+    this.envSize = size;
+    this.cubeTarget.dispose();
+    this.cubeTarget = new THREE.WebGLCubeRenderTarget(size, { type: THREE.HalfFloatType, generateMipmaps: false });
+    this.cubeCamera = new THREE.CubeCamera(0.1, 1000, this.cubeTarget);
+    this.target?.dispose();
+    this.target = null;
+    return true;
   }
 
   setPhysicalSky(quad: THREE.Object3D): void {
@@ -1172,7 +1197,7 @@ export function createGoldenHourEnvironment(
   const skyLook = skyLookFor(GOLDEN_HOUR_SKY, {} as SkyLook);
   const skySunDir = sunDirection.clone();
   // The first bake, before the scene's lights exist: their starting values. Later bakes refresh this same texture
-  const envMap = baker?.bake(
+  let envMap = baker?.bake(
     skySunDir,
     sunDirection,
     skyLook,
@@ -1227,6 +1252,7 @@ export function createGoldenHourEnvironment(
   NIGHT_SKY_TOWN.value.set(0, 0, 0);
   let town = false;
   let townProbes = 0;
+  let envIntensityMult = 1.0;
   const townEnvGain = () => THREE.MathUtils.lerp(TOWN_ENV_GAIN[0], TOWN_ENV_GAIN[1], townProbes);
   const tint = new THREE.Color();
   const skyTint = new THREE.Color();
@@ -1432,7 +1458,7 @@ export function createGoldenHourEnvironment(
     if (cloud > 0 && e < 14) fog.color.multiplyScalar(1 - cloud * (1 - curve(ENV_INTENSITY_KEYS, e)) * (1 - nightShare));
     syncFogDensity();
 
-    scene.environmentIntensity = curve(ENV_INTENSITY_KEYS, e) * (1 - 0.25 * rain);
+    scene.environmentIntensity = curve(ENV_INTENSITY_KEYS, e) * (1 - 0.25 * rain) * envIntensityMult;
     if (town) scene.environmentIntensity *= townEnvGain();
     baseExposure = curve(EXPOSURE_KEYS, e) * (1 + 0.3 * cloud);
     if (town) baseExposure *= curve(TOWN_EXPOSURE_KEYS, e);
@@ -1541,6 +1567,33 @@ export function createGoldenHourEnvironment(
       sunLight.shadow.camera.far = reachM;
       cascadesDrawn = "";
       applyCascades();
+    },
+    setShadowMapSize(size: 1024 | 2048 | 3072, radius: number): void {
+      if (disposed) return;
+      const curSize = sunLight.shadow.mapSize.x;
+      if (curSize !== size) {
+        sunLight.shadow.mapSize.set(size, size);
+        cascadesDrawn = "";
+        applyCascades();
+      }
+      if (Math.abs(sunLight.shadow.radius - radius) > 0.05) {
+        sunLight.shadow.radius = radius;
+      }
+    },
+    setEnvResolution(size: 256 | 512, intensityMult: number): void {
+      if (disposed) return;
+      const nextMult = Number.isFinite(intensityMult) ? Math.min(1.35, Math.max(0.8, intensityMult)) : 1.0;
+      const multChanged = Math.abs(nextMult - envIntensityMult) > 0.005;
+      envIntensityMult = nextMult;
+      if (multChanged) setConditions(current);
+      if (baker?.setResolution(size)) {
+        const tex = baker.bake(skySunDir, sunDirection, skyLook, sunLight, fillLight);
+        baked = { ...current };
+        lastBakeMs = performance.now();
+        pendingBake = false;
+        envMap = tex;
+        scene.environment = tex;
+      }
     },
     setFloodlitNight(look): void {
       if (disposed || look === floodlit) return;
@@ -1957,6 +2010,7 @@ class DisplayGradeEffect extends Effect {
       /* glsl */ `
 uniform float uContrast;
 uniform float uSaturation;
+uniform float uWarmSplit;
 uniform float uEdgeGlow;
 uniform vec3 uEdgeColor;
 uniform highp sampler3D uGradeLut;
@@ -1968,7 +2022,7 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor)
   vec3 safeIn = any(equal(floatBitsToUint(inputColor.rgb) & 0x7f800000u, uvec3(0x7f800000u))) ? vec3(0.0) : clamp(inputColor.rgb, 0.0, 1.0);
   // Nothing to grade (GT7's own contrast and chroma, no weather/circuit look, no speed vignette, no edge glow): skip
   // the gamma round trip
-  if (abs(uContrast) < 1e-4 && abs(uSaturation) < 1e-4 && uGradeLutMix <= 0.0 && uSpeedVignette <= 0.0 && uEdgeGlow <= 0.0) {
+  if (abs(uContrast) < 1e-4 && abs(uSaturation) < 1e-4 && abs(uWarmSplit) < 1e-4 && uGradeLutMix <= 0.0 && uSpeedVignette <= 0.0 && uEdgeGlow <= 0.0) {
     outputColor = vec4(safeIn, 1.0);
     return;
   }
@@ -1977,6 +2031,12 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor)
   c = (c - 0.5) * (1.0 + uContrast) + 0.5;
   float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
   c = mix(vec3(l), c, 1.0 + uSaturation);
+  if (abs(uWarmSplit) > 1e-4) {
+    // Classic 2000s broadcast look (+): gentle warm highlight tint and subtly richer shadows; modern (-): crisp cool neutrality.
+    vec3 hiTint = vec3(1.0 + 0.07 * uWarmSplit, 1.0 + 0.015 * uWarmSplit, 1.0 - 0.06 * uWarmSplit);
+    vec3 loTint = vec3(1.0 - 0.025 * uWarmSplit, 1.0, 1.0 + 0.03 * uWarmSplit);
+    c *= mix(loTint, hiTint, smoothstep(0.18, 0.85, clamp(l, 0.0, 1.0)));
+  }
   if (uGradeLutMix > 0.0) {
     // the weather's and the circuit's look (grade-lut.ts): the LUT holds the change, scaled up, about 128/255
     vec3 at = clamp(c, 0.0, 1.0) * ${((GRADE_LUT_SIZE - 1) / GRADE_LUT_SIZE).toFixed(8)} + ${(0.5 / GRADE_LUT_SIZE).toFixed(8)};
@@ -1999,6 +2059,7 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor)
         uniforms: new Map<string, THREE.Uniform>([
           ["uContrast", new THREE.Uniform(contrast)],
           ["uSaturation", new THREE.Uniform(saturation)],
+          ["uWarmSplit", new THREE.Uniform(0)],
           ["uEdgeGlow", new THREE.Uniform(0)],
           ["uEdgeColor", new THREE.Uniform(new THREE.Vector3(1, 42 / 255, 60 / 255))],
           ["uGradeLut", new THREE.Uniform<THREE.Data3DTexture | null>(lut.texture)],
@@ -2017,6 +2078,12 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor)
 
   setContrast(contrast: number): void {
     (this.uniforms.get("uContrast") as THREE.Uniform<number>).value = contrast;
+  }
+
+  setBroadcastGrade(contrast: number, saturation: number, warmSplit: number): void {
+    (this.uniforms.get("uContrast") as THREE.Uniform<number>).value = contrast;
+    (this.uniforms.get("uSaturation") as THREE.Uniform<number>).value = saturation;
+    (this.uniforms.get("uWarmSplit") as THREE.Uniform<number>).value = warmSplit;
   }
 
   /** The weather's and the circuit's look (grade-lut.ts); mix 0 skips it */
@@ -2154,6 +2221,7 @@ interface Chain {
   /** Passes reading the scene buffer right after the RenderPass (addScenePass; the main chain only) */
   scenePasses: Pass[];
   rcas: RcasEffect[];
+  toneMaps: Gt7ToneMappingEffect[];
   grades: DisplayGradeEffect[];
   /** The FXAA of each terminal pass (on where the scene buffer has no MSAA) */
   aa: HdrFxaaEffect[];
@@ -2238,6 +2306,10 @@ export function createPostFx(
   };
   /** The bloom's threshold (setSunGlare): BLOOM_THRESHOLD, higher facing a low sun */
   let bloomThresholdNow = BLOOM_THRESHOLD;
+  let bloomBaseThresholdNow = BLOOM_THRESHOLD;
+  let bloomIntensityNow = 0.4;
+  let toneMappingModeNow: "aces_filmic" | "gt7" = "gt7";
+  let broadcastGradeNow = { contrast: 0, saturation: 0, warmSplit: 0 };
   /** Ambient occlusion (setAo): every chain's, and new chains start with it */
   let aoNow = { on: false, high: true, debug: aoDebug() };
   const depthReversed = () => renderer.state.buffers.depth.getReversed();
@@ -2249,16 +2321,28 @@ export function createPostFx(
   // when grade contrast/saturation are 0 and the grade LUT, speed vignette and edge glow are off it bypasses the gamma
   // round-trip).
   // The RCAS & grade effects of each terminal pass: sharpness and edge glow are synced across all of them
-  const toneMapAndGrade = (chain: Pick<Chain, "rcas" | "grades">) => {
+  const toneMapAndGrade = (chain: Pick<Chain, "rcas" | "toneMaps" | "grades">) => {
     const rcas = new RcasEffect(sharpnessNow);
     chain.rcas.push(rcas);
-    const grade = new DisplayGradeEffect(contrastNow, GRADE_SATURATION, gradeLutNow);
+    const toneMap = new Gt7ToneMappingEffect(renderer.toneMappingExposure);
+    toneMap.setAcesFilmic(toneMappingModeNow === "aces_filmic");
+    chain.toneMaps.push(toneMap);
+    const grade = new DisplayGradeEffect(
+      contrastNow + broadcastGradeNow.contrast,
+      GRADE_SATURATION + broadcastGradeNow.saturation,
+      gradeLutNow
+    );
+    grade.setBroadcastGrade(
+      contrastNow + broadcastGradeNow.contrast,
+      GRADE_SATURATION + broadcastGradeNow.saturation,
+      broadcastGradeNow.warmSplit
+    );
     if (speedVignetteNow > 0) grade.setSpeedVignette(speedVignetteNow);
     if (edgeGlowSinceMs !== null) {
       grade.setEdgeGlow(edgeGlowSteady ? 1 : edgeGlowLevel(performance.now() - edgeGlowSinceMs), edgeGlowColor ?? undefined);
     }
     chain.grades.push(grade);
-    return [rcas, new Gt7ToneMappingEffect(renderer.toneMappingExposure), grade];
+    return [rcas, toneMap, grade];
   };
   // The anti-aliasing that leads each terminal pass: it reads the scene buffer itself, so it has to come first
   const antiAlias = (chain: Pick<Chain, "aa">): Effect => {
@@ -2322,14 +2406,19 @@ export function createPostFx(
     const renderPass = new RenderPass(scene, cam);
     renderPass.needsDepthBlit = false;
     if (prepass) withDepthPrepass(renderPass, composer, scene, prepass);
-    const parts = { rcas: [] as RcasEffect[], grades: [] as DisplayGradeEffect[], aa: [] as HdrFxaaEffect[] };
+    const parts = {
+      rcas: [] as RcasEffect[],
+      toneMaps: [] as Gt7ToneMappingEffect[],
+      grades: [] as DisplayGradeEffect[],
+      aa: [] as HdrFxaaEffect[],
+    };
     const ao = new ScreenAoPass(cam, depthReversed());
     ao.setMode(aoNow.on, aoNow.high, aoNow.debug);
     const bloom = new BloomEffect({
       mipmapBlur: true,
       luminanceThreshold: bloomThresholdNow,
       luminanceSmoothing: 0.1,
-      intensity: 0.4,
+      intensity: bloomIntensityNow,
       radius: 0.7,
       levels: 5,
     });
@@ -2701,14 +2790,69 @@ export function createPostFx(
       const next = THREE.MathUtils.lerp(GRADE_CONTRAST, GRADE_CONTRAST_NIGHT, k);
       if (Math.abs(next - contrastNow) < 1e-4) return;
       contrastNow = next;
-      for (const chain of chains()) for (const grade of chain.grades) grade.setContrast(contrastNow);
+      for (const chain of chains()) {
+        for (const grade of chain.grades) {
+          grade.setBroadcastGrade(
+            contrastNow + broadcastGradeNow.contrast,
+            GRADE_SATURATION + broadcastGradeNow.saturation,
+            broadcastGradeNow.warmSplit
+          );
+        }
+      }
     },
 
     setSunGlare(glare: number): void {
-      const next = sunGlareBloomThreshold(BLOOM_THRESHOLD, glare);
+      const next = sunGlareBloomThreshold(bloomBaseThresholdNow, glare);
       if (Math.abs(next - bloomThresholdNow) < 0.002) return;
       bloomThresholdNow = next;
       for (const chain of chains()) chain.bloom.luminanceMaterial.threshold = next;
+    },
+
+    setToneMappingMode(mode: "aces_filmic" | "gt7"): void {
+      if (mode === toneMappingModeNow) return;
+      toneMappingModeNow = mode;
+      const useAces = mode === "aces_filmic";
+      for (const chain of chains()) {
+        for (const tm of chain.toneMaps) tm.setAcesFilmic(useAces);
+      }
+    },
+
+    setBroadcastGrade(contrast: number, saturation: number, warmSplit: number): void {
+      if (
+        Math.abs(contrast - broadcastGradeNow.contrast) < 1e-4 &&
+        Math.abs(saturation - broadcastGradeNow.saturation) < 1e-4 &&
+        Math.abs(warmSplit - broadcastGradeNow.warmSplit) < 1e-4
+      ) {
+        return;
+      }
+      broadcastGradeNow = { contrast, saturation, warmSplit };
+      for (const chain of chains()) {
+        for (const grade of chain.grades) {
+          grade.setBroadcastGrade(
+            contrastNow + contrast,
+            GRADE_SATURATION + saturation,
+            warmSplit
+          );
+        }
+      }
+    },
+
+    setBloomTuning(enabled: boolean, intensity: number, threshold: number): void {
+      const nextBase = Number.isFinite(threshold) ? threshold : BLOOM_THRESHOLD;
+      const nextInt = enabled && Number.isFinite(intensity) ? Math.max(0, intensity) : 0;
+      if (
+        Math.abs(nextBase - bloomBaseThresholdNow) < 0.002 &&
+        Math.abs(nextInt - bloomIntensityNow) < 0.002
+      ) {
+        return;
+      }
+      bloomBaseThresholdNow = nextBase;
+      bloomIntensityNow = nextInt;
+      bloomThresholdNow = nextBase;
+      for (const chain of chains()) {
+        chain.bloom.intensity = nextInt;
+        chain.bloom.luminanceMaterial.threshold = nextBase;
+      }
     },
 
     dispose(): void {

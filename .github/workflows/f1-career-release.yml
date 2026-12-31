@@ -1,0 +1,96 @@
+name: F1 Career Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Fetch dev content for verify suites
+        continue-on-error: true
+        run: npm run fetch-dev-content
+
+      - name: Run F1 Career verification suites
+        run: |
+          node scripts/verify/run-verify.mjs f1-career-foundation
+          node scripts/verify/run-verify.mjs f1-career-rnd
+          node scripts/verify/run-verify.mjs f1-career-phase4
+
+      - name: Purge hosted/sealed assets from public/ before packaging
+        run: |
+          rm -rf \
+            public/tracks/rwanda_official \
+            public/tracks/rwanda_official_short \
+            public/cars \
+            public/lc26 \
+            public/gt3 \
+            public/music \
+            public/mods
+
+      - name: Build production static export
+        env:
+          NEXT_PUBLIC_BASE_PATH: ""
+        run: npm run build
+
+      - name: Package release tarball
+        id: pkg
+        run: |
+          VERSION="${GITHUB_REF_NAME:-manual-$(git rev-parse --short HEAD)}"
+          ARCHIVE="f1-career-overhaul-${VERSION}.tar.gz"
+          tar -czf "${ARCHIVE}" \
+            out/ \
+            scripts/site/serve-out.mjs \
+            scripts/site/fetch-dev-content.mjs \
+            scripts/site/dev-content.json \
+            scripts/lib/content-seal.mjs \
+            package.json \
+            package-lock.json \
+            play.bat \
+            play.sh \
+            README-F1-CAREER.md \
+            LICENSE \
+            ADDITIONAL-TERMS.md \
+            CREDITS.md \
+            THIRD_PARTY_NOTICES.md \
+            TRADEMARK.md
+          echo "archive=${ARCHIVE}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: f1-career-overhaul-${{ steps.pkg.outputs.version }}
+          path: ${{ steps.pkg.outputs.archive }}
+
+      - name: Publish GitHub Release (pre-release) on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            "${{ steps.pkg.outputs.archive }}" \
+            --title "F1 Career & AI Overhaul ${GITHUB_REF_NAME}" \
+            --prerelease \
+            --generate-notes

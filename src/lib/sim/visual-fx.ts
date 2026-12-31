@@ -313,11 +313,16 @@ export class SimVisualFxManager {
   private readonly sprayRight = new THREE.Vector3();
   /** Opponents' headlights (and with them their rear lamps) are on */
   private opponentLampsOn = false;
+  private lockupSmokeEnabled = true;
   /** Per wheel (FR, FL, RR, RL): smoothed smoke level 0..1, puffs owed, and the contact's world velocity (smoothed) */
   private readonly smokeLevel = [0, 0, 0, 0];
   /** Per wheel: smoothed skid-mark darkness 0..1 on a paved surface */
   private readonly markLevel = [0, 0, 0, 0];
   private readonly smokeOwed = [0, 0, 0, 0];
+
+  public setLockupSmokeEnabled(on: boolean): void {
+    this.lockupSmokeEnabled = on;
+  }
   private readonly wheelPrevPos = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
   private readonly wheelVel = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
   private wheelVelValid = false;
@@ -1185,7 +1190,10 @@ export class SimVisualFxManager {
       const onRoad = code === SURFACE_CODE.road || code === SURFACE_CODE.kerb || code === SURFACE_CODE.paved;
       // `?fxtest=smoke`: the rear tyres smoke as if they spun up (fx-test.ts)
       const forced = i >= 2 && fxTest('smoke') ? 1 : 0;
-      const target = Math.max(forced, onRoad ? dry * tyreSmokeLevel(w.fzN, w.combinedSlipNorm, w.slideSpeedMs, w.lockShare) : 0);
+      let target = Math.max(forced, onRoad ? dry * tyreSmokeLevel(w.fzN, w.combinedSlipNorm, w.slideSpeedMs, w.lockShare) : 0);
+      if (this.lockupSmokeEnabled && this.graphicsQuality !== 'low' && this.wetness < 0.25 && carSpeedMs > 18 && i < 2 && onRoad && w.lockShare > 0.25 && w.fzN > 300) {
+        target = Math.max(target, dry * Math.min(0.65, w.lockShare * 0.65));
+      }
       const level = this.smokeLevel[i];
       this.smokeLevel[i] = level + (target - level) * (1 - Math.exp(-dt / (target > level ? SMOKE_RISE_S : SMOKE_FALL_S)));
       const L = this.smokeLevel[i];
@@ -1949,6 +1957,9 @@ export class SimVisualFxManager {
         const lamp = (this.opponentLampsOn ? 1 : 0.3) + (braking ? 0.7 : 0);
         this.sprayFrom(peer, this.fxDt, lamp, share);
       }
+    }
+    if (this.lockupSmokeEnabled && this.graphicsQuality !== 'low' && this.wetness < 0.25 && !peer.ghost && (peer.lockupSmoke ?? 0) > 0.05 && peer.speedKmh > 45) {
+      this.throwReplaySmoke(this.fxDt, peer);
     }
   }
 

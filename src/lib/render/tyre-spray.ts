@@ -261,8 +261,13 @@ export class TyreSpray {
   private windXMs = 0;
   private windZMs = 0;
   private waterMm = 0;
+  private visibilityBoost = 1;
   private readonly beamPos = Array.from({ length: RAIN_BEAMS }, () => new THREE.Vector4());
   private readonly beamDir = Array.from({ length: RAIN_BEAMS }, () => new THREE.Vector4());
+
+  setVisibilityBoost(mult: number): void {
+    this.visibilityBoost = Number.isFinite(mult) ? Math.min(2.0, Math.max(0.5, mult)) : 1;
+  }
 
   /** `gpu`: on a WebGPU session, the kit's node materials (effects-gpu.ts) */
   constructor(options: { touch?: boolean; gpu?: EffectsGpu } = {}) {
@@ -421,12 +426,13 @@ export class TyreSpray {
     // Low and phones keep the plume a little smaller: its overdraw is most of the cost
     const sp = THREE.MathUtils.smoothstep(speedMs, SPRAY_START_MS, SPRAY_FULL_MS) * (this.quality === "low" || this.touch ? 0.8 : 1);
     // More water is more puffs, each a little thicker; a lower tier's fewer puffs are a little thicker too
-    const thick = (0.65 + 0.35 * base) * Math.min(1.35, 1 / Math.sqrt(rate));
+    const thick = (0.65 + 0.35 * base) * Math.min(1.35, 1 / Math.sqrt(rate)) * (1 + (this.visibilityBoost - 1) * 0.45);
+    const boostAmount = amount * this.visibilityBoost;
     const right = _right.crossVectors(fwd, THREE.Object3D.DEFAULT_UP).normalize();
     // A puff's red: the lamps light the mist just behind them; it fades as the car leaves it behind
     const glowFade = Math.max(3, speedMs * 0.45);
     // Rear jets: off each rear tyre, fast and short, thrown up and back
-    o.rear = Math.min(4, o.rear + dt * REAR_JET_RATE * amount);
+    o.rear = Math.min(4, o.rear + dt * REAR_JET_RATE * boostAmount);
     while (o.rear >= 1) {
       o.rear -= 1;
       const w = wheels[2 + (Math.random() < 0.5 ? 0 : 1)];
@@ -515,7 +521,7 @@ export class TyreSpray {
       }
     }
     // The rooster tail: a plume of mist off the back of the car, rising and hanging in the air behind it
-    o.plume = Math.min(4, o.plume + dt * PLUME_RATE * amount);
+    o.plume = Math.min(4, o.plume + dt * PLUME_RATE * boostAmount);
     while (o.plume >= 1) {
       o.plume -= 1;
       const rl = wheels[2];

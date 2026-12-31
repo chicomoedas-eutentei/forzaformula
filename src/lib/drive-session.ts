@@ -32,6 +32,9 @@ import { drawnPlankOf, staticFloorOf } from "@/lib/render/body-floor";
 import { FloorSparks, slidingPlank } from "@/lib/render/floor-sparks";
 import { fillWheelFx, type WheelFx } from "@/lib/sim/tyre-slide-fx";
 import { UltraParticles } from "@/lib/render/ultra-particles";
+import { computeF1VisualFramePlan, F1DynamicExposureController, type F1VisualFramePlan } from "@/lib/render/f1-visual-enhancer";
+import { getF1VisualSettings, resolveEffectiveF1Preset } from "@/lib/settings/f1-visual-settings";
+import { getActiveF1CareerHudContext } from "@/lib/settings/f1-career-hud-context";
 import { queueCompile } from "@/lib/render/compile-queue";
 import {
   CarHeadlights,
@@ -3546,6 +3549,12 @@ export class DriveSession {
     }
     /** The plan drawn now (applyGraphics) */
     let planNow: DrawnGraphics | null = null;
+    const f1Exposure = new F1DynamicExposureController();
+    let f1ShadowSizeNow: 1024 | 2048 | 3072 | 0 = 0;
+    let f1ShadowRadiusNow = -1;
+    let f1PmremSizeNow: 256 | 512 | 0 = 0;
+    let f1EnvMultNow = -1;
+    let f1LastPlan: F1VisualFramePlan | null = null;
     // The lowest trackside detail: the circuit with less to draw, once per circuit (lean-circuit.ts)
     let leanRoot: THREE.Object3D | null = null;
     const applyLeanCircuit = () => {
@@ -12306,6 +12315,40 @@ export class DriveSession {
             replaySparkCar.telemetry.plankContact = replaySparksNow ? slidingPlank(replayFx.dt, REPLAY_SPARK_POWER_W) : undefined;
             sparking = replaySparkCar;
           }
+          const f1Settings = getF1VisualSettings();
+          const f1Preset = resolveEffectiveF1Preset(settingsNow.graphics.quality, f1Settings);
+          const f1EraId = getActiveF1CareerHudContext()?.era.id ?? null;
+          const susp = drawPlayerTelemetry.suspensionTravelMm;
+          const maxCompressionMm = Math.max(susp[0] ?? 0, susp[1] ?? 0, susp[2] ?? 0, susp[3] ?? 0);
+          const f1Plan = computeF1VisualFramePlan(
+            f1Preset,
+            f1Settings,
+            f1EraId,
+            drawPlayerTelemetry.speedMs * 3.6,
+            visualFx.roadWetness,
+            maxCompressionMm,
+          );
+          f1LastPlan = f1Plan;
+          postFx.setToneMappingMode?.(f1Plan.acesFilmic ? "aces_filmic" : "gt7");
+          postFx.setBroadcastGrade?.(f1Plan.gradeContrast, f1Plan.gradeSaturation, f1Plan.gradeWarmSplit);
+          postFx.setBloomTuning?.(f1Plan.bloomEnabled, f1Plan.bloomIntensity, f1Plan.bloomThreshold);
+          if (!direct && planNow && planNow.shadows !== "off") {
+            const targetShadowSize: 1024 | 2048 | 3072 =
+              planNow.shadows === "half" && f1Plan.shadowMapSize > 2048 ? 2048 : f1Plan.shadowMapSize;
+            if (targetShadowSize !== f1ShadowSizeNow || Math.abs(f1Plan.shadowRadius - f1ShadowRadiusNow) > 0.05) {
+              env.setShadowMapSize?.(targetShadowSize, f1Plan.shadowRadius);
+              f1ShadowSizeNow = targetShadowSize;
+              f1ShadowRadiusNow = f1Plan.shadowRadius;
+            }
+          }
+          if (f1Plan.pmremSize !== f1PmremSizeNow || Math.abs(f1Plan.envIntensityMult - f1EnvMultNow) > 0.005) {
+            env.setEnvResolution?.(f1Plan.pmremSize, f1Plan.envIntensityMult);
+            f1PmremSizeNow = f1Plan.pmremSize;
+            f1EnvMultNow = f1Plan.envIntensityMult;
+          }
+          visualFx.setLockupSmokeEnabled(f1Plan.lockupSmokeEnabled);
+          visualFx.spray.setVisibilityBoost(f1Plan.wetSprayBoost);
+          floorSparks.setTuning(f1Plan.sparkClearanceM, f1Plan.sparkGain);
           floorSparks.update(replaying ? replayFx.dt : drawDtS, sparking, drawnPlankOf(rig.rigConfig), physics.groundQuery ?? null);
           if (driving && floorSparks.scraping) replaySparked = true;
         }
@@ -12548,8 +12591,12 @@ export class DriveSession {
         // The camera effects at speed: the views on the car (and the chase cameras if asked), never in a headset, on three
         // screens or in the shows; all zero leaves every view and the post chain as they were
         const feelSettings = settingsNow.cameraFeel;
+        const effectiveFeel =
+          f1LastPlan && f1LastPlan.minSpeedFovShare > feelSettings.speedFov
+            ? { ...feelSettings, speedFov: f1LastPlan.minSpeedFovShare, outside: true }
+            : feelSettings;
         cameraFeelFrame(
-          feelSettings,
+          effectiveFeel,
           { mode, speedKmh: camCar.telemetry.speedKmh, inVr, triple: screensNow !== null, menu: (inMenu && !settling) || showCamera },
           camFeel
         );
@@ -13236,6 +13283,12 @@ export class DriveSession {
         // A closed cabin is exposed brighter than the world outside it (camera-modes.ts cabinExposureFor)
         env.setViewExposure(cabinExposureFor(mode, carHasClosedCockpit(rainCockpitCarId)));
         env.update(drivenPos(), camera);
+        renderer.toneMappingExposure *= f1Exposure.step(drawDtS, f1LastPlan?.dynamicExposure ?? false, {
+          sunElevationDeg: skyConditions.elevationDeg,
+          cloud: wx.cloudCover,
+          rain: wx.rainIntensity,
+          sunGlare: env.sunGlare,
+        });
         postFx.setSunGlare(env.sunGlare);
         offscreenPosesFresh = false;
         circuitScreens?.update(camera, nowMs);

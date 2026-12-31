@@ -66,6 +66,7 @@ export const ERA_CONFIGS: Readonly<Record<EraId, EraConfig>> = {
     seasonYear: 2004,
     baseChassisId: 'f1-2007',
     hudTheme: 'era_2000_classic',
+    defaultHudTheme: 'era_2000_classic',
     defaultTrackIds: DEFAULT_CAREER_CALENDAR_TRACK_IDS,
     rules: {
       rndMode: 'classic',
@@ -91,6 +92,7 @@ export const ERA_CONFIGS: Readonly<Record<EraId, EraConfig>> = {
     seasonYear: 2007,
     baseChassisId: 'f1-2007',
     hudTheme: 'era_2007_v8',
+    defaultHudTheme: 'era_2007_v8',
     defaultTrackIds: DEFAULT_CAREER_CALENDAR_TRACK_IDS,
     rules: {
       rndMode: 'classic',
@@ -116,6 +118,7 @@ export const ERA_CONFIGS: Readonly<Record<EraId, EraConfig>> = {
     seasonYear: 2011,
     baseChassisId: 'f1-2007',
     hudTheme: 'era_2011_kers',
+    defaultHudTheme: 'era_2011_kers',
     defaultTrackIds: DEFAULT_CAREER_CALENDAR_TRACK_IDS,
     rules: {
       rndMode: 'classic',
@@ -141,6 +144,7 @@ export const ERA_CONFIGS: Readonly<Record<EraId, EraConfig>> = {
     seasonYear: 2018,
     baseChassisId: 'lc25',
     hudTheme: 'era_2018_modern',
+    defaultHudTheme: 'era_2018_modern',
     defaultTrackIds: DEFAULT_CAREER_CALENDAR_TRACK_IDS,
     rules: {
       rndMode: 'hybrid_chaos',
@@ -166,6 +170,7 @@ export const ERA_CONFIGS: Readonly<Record<EraId, EraConfig>> = {
     seasonYear: 2025,
     baseChassisId: 'lc25',
     hudTheme: 'era_2018_modern',
+    defaultHudTheme: 'era_2018_modern',
     defaultTrackIds: DEFAULT_CAREER_CALENDAR_TRACK_IDS,
     rules: {
       rndMode: 'hybrid_chaos',
@@ -191,6 +196,7 @@ export const ERA_CONFIGS: Readonly<Record<EraId, EraConfig>> = {
     seasonYear: 2026,
     baseChassisId: 'lc26',
     hudTheme: 'era_2018_modern',
+    defaultHudTheme: 'era_2018_modern',
     defaultTrackIds: DEFAULT_CAREER_CALENDAR_TRACK_IDS,
     rules: {
       rndMode: 'hybrid_chaos',

@@ -12,10 +12,13 @@ import {
   runFp1CorrelationSession,
   saveCareerGame,
   type CareerSaveGame,
+  type CareerTyreCompound,
+  type DriverLapDebriefSample,
 } from "@/career";
 import { withBasePath } from "@/lib/base-path";
 import { CARS, type CarId } from "@/lib/cars/car-registry";
 import type { DriveSession } from "@/lib/drive-session";
+import { setActiveF1CareerHudContext } from "@/lib/settings/f1-career-hud-context";
 import { applyCarPhysicsPatchToSimProfile, baseSimProfileForChassis, buildPlayableCareerOpponentField } from "@/lib/sim/career-sim-bridge";
 import { F12026CarSim } from "@/lib/sim/f12026-car/F12026CarSim";
 import { startAiRace } from "@/lib/sim/race-setup";
@@ -59,6 +62,18 @@ export function useF1CareerDrive(d: F1CareerDriveDeps): { active: boolean; overl
   const launchedRef = useRef(false);
   const recordedRef = useRef(false);
   const activeSaveRef = useRef<CareerSaveGame | null>(null);
+  const playerLapsRef = useRef<DriverLapDebriefSample[]>([]);
+  const teammateLapsRef = useRef<DriverLapDebriefSample[]>([]);
+  const lastRecordedLapRef = useRef<Record<string, number>>({});
+  const teammateCodeRef = useRef<string | null>(null);
+  const playerCodeRef = useRef<string>("DRV");
+
+  useEffect(() => {
+    if (!active) return;
+    return () => {
+      setActiveF1CareerHudContext(null);
+    };
+  }, [active]);
 
   useEffect(() => {
     if (!active || !d.session || !d.assetsReady || launchedRef.current) return;
@@ -104,6 +119,36 @@ export function useF1CareerDrive(d: F1CareerDriveDeps): { active: boolean; overl
     const era = getEraConfig(save.eraId);
     const entries = buildCareerSessionGridEntries(save, undefined, { applyQualifyingOrder: true });
     const playerEntry = entries.find((e) => e.isPlayer) ?? entries[0];
+    const teammateEntry = entries.find((e) => e.teamId === playerEntry.teamId && !e.isPlayer) ?? null;
+    playerCodeRef.current = playerEntry.effectiveCode;
+    teammateCodeRef.current = teammateEntry?.effectiveCode ?? null;
+    playerLapsRef.current = [];
+    teammateLapsRef.current = [];
+    lastRecordedLapRef.current = {};
+
+    const playerTeam = save.teams.find((t) => t.id === playerEntry.teamId);
+    const pool = playerTeam?.componentPools[playerEntry.carIndexInTeam];
+    let maxComponentWear = 0;
+    let failedComponent: string | null = null;
+    if (pool) {
+      for (const [kind, units] of Object.entries(pool.units)) {
+        const fittedIdx = pool.fittedIndex[kind as keyof typeof pool.fittedIndex] ?? 0;
+        const unit = units[fittedIdx];
+        if (!unit) continue;
+        if (unit.wear > maxComponentWear) maxComponentWear = unit.wear;
+        if (unit.failed && !failedComponent) failedComponent = kind;
+      }
+    }
+    setActiveF1CareerHudContext({
+      era,
+      playerCode: playerEntry.effectiveCode,
+      playerName: playerEntry.driver.name,
+      teamName: playerEntry.teamName,
+      teamColor: playerEntry.teamColorHex,
+      maxComponentWear,
+      failedComponent,
+    });
+
     const playerPatch = computeSaveCarPhysicsPatch(save, playerEntry.teamId, playerEntry.carIndexInTeam);
     const baseProfile = baseSimProfileForChassis(era.baseChassisId);
     const patchedPlayerProfile = applyCarPhysicsPatchToSimProfile(baseProfile, playerPatch);
@@ -174,6 +219,33 @@ export function useF1CareerDrive(d: F1CareerDriveDeps): { active: boolean; overl
     );
   }, [active, d]);
 
+  // Capture lap-by-lap pace & tyre samples during playable race for post-race debrief charts.
+  useEffect(() => {
+    if (!active || !d.race || d.race.phase === "lights") return;
+    const pCode = playerCodeRef.current;
+    const tCode = teammateCodeRef.current;
+    for (const s of d.race.standings) {
+      const isPlayerRow = s.isPlayer || s.driverCode === pCode;
+      const isTeammateRow = Boolean(tCode && s.driverCode === tCode);
+      if (!isPlayerRow && !isTeammateRow) continue;
+      const key = isPlayerRow ? "player" : "teammate";
+      const completedLap = s.lap - 1;
+      const lastLap = lastRecordedLapRef.current[key] ?? 0;
+      if (completedLap > lastLap && s.lastLapMs && s.lastLapMs > 10_000) {
+        lastRecordedLapRef.current[key] = completedLap;
+        const sample: DriverLapDebriefSample = {
+          lap: completedLap,
+          lapTimeS: Number((s.lastLapMs / 1000).toFixed(3)),
+          tyreWear: Math.min(0.95, Number((completedLap * 0.085).toFixed(3))),
+          compound: (s.compound ?? "soft") as CareerTyreCompound,
+          ...(s.inPit ? { pitStop: true } : {}),
+        };
+        if (isPlayerRow) playerLapsRef.current.push(sample);
+        else teammateLapsRef.current.push(sample);
+      }
+    }
+  }, [active, d.race]);
+
   useEffect(() => {
     if (!active || recordedRef.current || !d.race || d.race.phase !== "finished") return;
     const save = activeSaveRef.current;
@@ -194,7 +266,16 @@ export function useF1CareerDrive(d: F1CareerDriveDeps): { active: boolean; overl
             position: i + 1,
           }));
 
-    const nextSave = recordRaceWeekendResult(save, finishOrder);
+    const debriefOverride =
+      playerLapsRef.current.length > 0
+        ? {
+            totalLaps: Math.max(d.race.totalLaps ?? 5, playerLapsRef.current.length, teammateLapsRef.current.length),
+            playerLaps: playerLapsRef.current,
+            teammateLaps: teammateLapsRef.current,
+          }
+        : undefined;
+
+    const nextSave = recordRaceWeekendResult(save, finishOrder, { debrief: debriefOverride });
     saveCareerGame(window.localStorage, nextSave);
     activeSaveRef.current = nextSave;
 

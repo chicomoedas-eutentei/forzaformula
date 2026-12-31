@@ -202,6 +202,8 @@ export interface InterpolatedPeerState {
    * only. Absent (remote players, replays): the map works it out from the pose.
    */
   wheelFx?: { mark: [number, number, number, number]; surface: [number, number, number, number] };
+  /** Active front-wheel lockup smoke intensity (0..1) from AI pressure/braking mistakes. */
+  lockupSmoke?: number;
 }
 
 export interface PeerNetStats {

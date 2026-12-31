@@ -30,26 +30,43 @@ import {
   type Fp1ResolutionEntry,
 } from "@/career";
 import { withBasePath } from "@/lib/base-path";
-import { Button, StatusBanner, Tabs, type TabItem } from "@/components/ui";
+import {
+  updateF1VisualSettings,
+  useF1VisualSettings,
+  type HistoricalHudChoice,
+} from "@/lib/settings/f1-visual-settings";
+import { Button, Select, StatusBanner, Tabs, type TabItem } from "@/components/ui";
 import { Badge } from "@/components/ui/Badge";
 import { Icon } from "@/components/ui/icons";
 import { F1CareerCalendarTab } from "./F1CareerCalendarTab";
+import { F1CareerDebriefPanel } from "./F1CareerDebriefPanel";
 import { F1CareerPuTab } from "./F1CareerPuTab";
 import { F1CareerRndTab } from "./F1CareerRndTab";
 import { F1CareerSetupView } from "./F1CareerSetupView";
 import { F1CareerStandingsTab } from "./F1CareerStandingsTab";
 import { formatUsdMillions, phaseLabel } from "./career-ui-helpers";
 
-type HubTab = "calendar" | "standings" | "rnd" | "pu";
+type HubTab = "calendar" | "debrief" | "standings" | "rnd" | "pu";
 
 const HUB_TABS: readonly TabItem<HubTab>[] = [
   { id: "calendar", label: "Calendario & Corrida", icon: "race" },
+  { id: "debrief", label: "Debrief Pos-Corrida", icon: "lapTimes" },
   { id: "standings", label: "Classificacao", icon: "podium" },
   { id: "rnd", label: "Garagem P&D & Filosofia", icon: "garage" },
   { id: "pu", label: "Unidade de Potencia", icon: "ers" },
 ];
 
+const HUD_THEME_SELECT_OPTIONS: readonly { id: HistoricalHudChoice; label: string }[] = [
+  { id: "auto", label: "HUD: Auto (Era)" },
+  { id: "era_2000_classic", label: "HUD: 2000 Classic" },
+  { id: "era_2007_v8", label: "HUD: 2007 V8" },
+  { id: "era_2011_kers", label: "HUD: 2011 KERS/DRS" },
+  { id: "era_2018_modern", label: "HUD: 2018+ Moderna" },
+  { id: "off", label: "HUD: Padrao" },
+];
+
 export const F1CareerHub: React.FC = () => {
+  const f1Visual = useF1VisualSettings();
   const [save, setSave] = useState<CareerSaveGame | null>(null);
   const [hydrated, setHydrated] = useState(false);
   const [creatingNew, setCreatingNew] = useState(false);
@@ -144,13 +161,13 @@ export const F1CareerHub: React.FC = () => {
               <div className="flex items-center gap-2">
                 <h1 className="lc-h2 m-0 text-lc-chalk">F1 Career Overhaul</h1>
                 <Badge tone="player" size="sm">
-                  Fase 3
+                  Fase 4
                 </Badge>
               </div>
               <span className="lc-caption text-lc-slate">
                 {save && era && playerTeam
                   ? `Temp ${save.seasonNumber} | ${era.name} | ${playerTeam.name} | ${formatUsdMillions(playerTeam.budgetUsd)}`
-                  : "Motor de Carreira, P&D Caotico Hibrido, Fornecedores de PU e Temporadas"}
+                  : "Motor de Carreira, P&D Caotico Hibrido, HUDs Historicos e Debrief"}
               </span>
             </div>
           </div>
@@ -158,6 +175,16 @@ export const F1CareerHub: React.FC = () => {
           <div className="flex flex-wrap items-center gap-2">
             {save && !creatingNew ? (
               <>
+                <Select
+                  compact
+                  aria-label="Tema do HUD historico"
+                  options={HUD_THEME_SELECT_OPTIONS}
+                  value={f1Visual.hudTheme}
+                  onChange={(hudTheme) => {
+                    updateF1VisualSettings({ hudTheme });
+                    setNotice({ tone: "info", text: `Tema do HUD atualizado: ${hudTheme}.` });
+                  }}
+                />
                 <Badge tone="info" size="sm">
                   {phaseLabel(save.weekendPhase)}
                 </Badge>
@@ -230,9 +257,10 @@ export const F1CareerHub: React.FC = () => {
                   persist(res.save, {
                     tone: playerRes && !playerRes.dnf && playerRes.position <= 10 ? "good" : "info",
                     text: playerRes
-                      ? `Etapa ${res.summary.roundIndex + 1} finalizada: P${playerRes.position} (+${playerRes.pointsAwarded} pts).`
+                      ? `Etapa ${res.summary.roundIndex + 1} finalizada: P${playerRes.position} (+${playerRes.pointsAwarded} pts). Abrindo Debrief Pos-Corrida.`
                       : `Etapa ${res.summary.roundIndex + 1} finalizada.`,
                   });
+                  setActiveTab("debrief");
                 }}
                 onAdvanceNextRound={() => {
                   persist(advanceToNextRound(save));
@@ -257,6 +285,8 @@ export const F1CareerHub: React.FC = () => {
                 }}
               />
             ) : null}
+
+            {activeTab === "debrief" ? <F1CareerDebriefPanel save={save} /> : null}
 
             {activeTab === "standings" ? <F1CareerStandingsTab save={save} /> : null}
 

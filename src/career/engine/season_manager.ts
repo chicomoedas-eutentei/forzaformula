@@ -8,7 +8,7 @@
  * Zero external imports.
  */
 import { getEraConfig, getNextEraId, isClassicRndMode } from '../eras';
-import { DeterministicPrng } from '../prng';
+import { deriveSubSeed, DeterministicPrng } from '../prng';
 import { createInitialComponentPool } from '../roster';
 import {
   buildCareerSessionGridEntries,
@@ -20,11 +20,14 @@ import {
   PU_COMPONENT_KINDS,
   type CareerSaveGame,
   type CareerTeam,
+  type CareerTyreCompound,
   type CompletedRoundSummary,
+  type DriverLapDebriefSample,
   type EngineSupplierId,
   type EraId,
   type InfraLevel,
   type PuComponentKind,
+  type RoundDebriefData,
   type RoundDriverResult,
   type TeamComponentPool,
   type TechnicalDirective,
@@ -320,6 +323,196 @@ export interface RaceFinishInputItem {
   fastestLap?: boolean;
 }
 
+function summarizeLapSamples(laps: readonly DriverLapDebriefSample[]): {
+  bestLapS: number | null;
+  avgLapS: number | null;
+  endTyreWear: number;
+  stops: number;
+} {
+  if (laps.length === 0) {
+    return { bestLapS: null, avgLapS: null, endTyreWear: 0, stops: 0 };
+  }
+  let best = Infinity;
+  let sum = 0;
+  let cleanCount = 0;
+  let stops = 0;
+  for (const sample of laps) {
+    if (sample.pitStop) {
+      stops++;
+    } else if (sample.lapTimeS > 0) {
+      sum += sample.lapTimeS;
+      cleanCount++;
+    }
+    if (sample.lapTimeS > 0 && sample.lapTimeS < best) {
+      best = sample.lapTimeS;
+    }
+  }
+  const avgLapS = cleanCount > 0 ? Number((sum / cleanCount).toFixed(3)) : Number((laps[0].lapTimeS).toFixed(3));
+  return {
+    bestLapS: Number.isFinite(best) ? Number(best.toFixed(3)) : null,
+    avgLapS,
+    endTyreWear: Number(clamp(laps[laps.length - 1].tyreWear, 0, 1).toFixed(3)),
+    stops,
+  };
+}
+
+function generateDriverDebriefLaps(
+  prng: DeterministicPrng,
+  opts: {
+    totalLaps: number;
+    baseLapS: number;
+    tyreWearPerLap: number;
+    consistency: number;
+    pitLap: number | null;
+    startCompound: CareerTyreCompound;
+    secondCompound: CareerTyreCompound;
+  },
+): DriverLapDebriefSample[] {
+  const out: DriverLapDebriefSample[] = [];
+  let wear = 0;
+  let compound = opts.startCompound;
+  const noiseStd = 0.08 + (100 - clamp(opts.consistency, 0, 100)) * 0.008;
+
+  for (let lap = 1; lap <= opts.totalLaps; lap++) {
+    const isPit = opts.pitLap !== null && lap === opts.pitLap;
+    const fuelGainS = -(lap - 1) * 0.038;
+    const wearBefore = wear;
+    wear = clamp(wear + opts.tyreWearPerLap * (0.9 + prng.nextFloat() * 0.22), 0, 0.96);
+    const cliffPenaltyS = wearBefore > 0.72 ? (wearBefore - 0.72) * 5.2 : 0;
+    const tyreDegS = wearBefore * 1.15 + cliffPenaltyS;
+    const lapTimeS = Math.max(
+      62,
+      Number((opts.baseLapS + fuelGainS + tyreDegS + prng.nextGaussian() * noiseStd + (isPit ? 18.4 : 0)).toFixed(3)),
+    );
+
+    if (isPit) {
+      compound = opts.secondCompound;
+      wear = 0.04;
+    }
+
+    out.push({
+      lap,
+      lapTimeS,
+      tyreWear: Number(wear.toFixed(3)),
+      compound,
+      ...(isPit ? { pitStop: true } : {}),
+    });
+  }
+  return out;
+}
+
+/** Synthesizes deterministic lap-by-lap pace and tyre wear debrief data without mutating `save.prngState`. */
+function buildDeterministicRoundDebrief(
+  save: CareerSaveGame,
+  results: readonly RoundDriverResult[],
+  weather: 'dry' | 'wet',
+  seasonNumber: number,
+  roundIndex: number,
+  override?: Partial<RoundDebriefData>,
+): RoundDebriefData {
+  const era = getEraConfig(save.eraId);
+  const prng = new DeterministicPrng(
+    deriveSubSeed(save.initialSeed, `debrief:${seasonNumber}:${roundIndex}`),
+  );
+  const team = save.teams.find((t) => t.id === save.playerTeamId) ?? save.teams[0];
+  const playerDriver = save.drivers.find((d) => d.id === save.playerDriverId) ?? save.drivers[0];
+  const teammateId =
+    team?.driverIds.find((id) => id !== save.playerDriverId) ??
+    results.find((r) => r.teamId === save.playerTeamId && r.driverId !== save.playerDriverId)?.driverId ??
+    null;
+  const teammateDriver = teammateId ? (save.drivers.find((d) => d.id === teammateId) ?? null) : null;
+
+  const playerRes = results.find((r) => r.driverId === save.playerDriverId);
+  const teammateRes = teammateId ? results.find((r) => r.driverId === teammateId) : undefined;
+
+  const totalLaps = Math.max(
+    1,
+    override?.totalLaps ?? Math.max(override?.playerLaps?.length ?? 0, override?.teammateLaps?.length ?? 0, 10),
+  );
+
+  const carPatch = team ? computeSaveCarPhysicsPatch(save, team.id, 0) : null;
+  const carPerf = carPatch ? computePatchPerformanceIndex(carPatch) : 0;
+  const baseCircuitS = weather === 'wet' ? 99.4 : 88.2;
+  const eraOffsetS = era.baseChassisId === 'f1-2007' ? -1.4 : era.baseChassisId === 'lc26' ? 0.6 : 0;
+  const startCompound: CareerTyreCompound = weather === 'wet' ? 'intermediate' : 'soft';
+  const secondCompound: CareerTyreCompound = weather === 'wet' ? 'intermediate' : 'medium';
+  const mustStop = era.rules.refuelingAllowed || era.rules.twoDryCompoundsRequired;
+  const playerPitLap = mustStop && totalLaps >= 6 ? Math.floor(totalLaps / 2) : null;
+  const teammatePitLap = mustStop && totalLaps >= 6 ? Math.min(totalLaps - 1, Math.floor(totalLaps / 2) + 1) : null;
+
+  const playerPaceDeltaS = ((playerRes?.position ?? 10) - 10) * 0.085;
+  const teammatePaceDeltaS = ((teammateRes?.position ?? 10) - 10) * 0.085;
+  const wearMult = carPatch?.tyreWearMult ?? 1;
+  const pMgmt = playerDriver?.tyreManagement ?? 75;
+  const tMgmt = teammateDriver?.tyreManagement ?? 75;
+
+  const playerLaps =
+    override?.playerLaps && override.playerLaps.length > 0
+      ? [...override.playerLaps]
+      : generateDriverDebriefLaps(prng, {
+          totalLaps,
+          baseLapS: baseCircuitS + eraOffsetS - carPerf * 0.12 + playerPaceDeltaS,
+          tyreWearPerLap: clamp(0.082 * wearMult * (1.28 - pMgmt / 170), 0.045, 0.14),
+          consistency: playerDriver?.consistency ?? 78,
+          pitLap: playerPitLap,
+          startCompound,
+          secondCompound,
+        });
+
+  const teammateLaps =
+    override?.teammateLaps && override.teammateLaps.length > 0
+      ? [...override.teammateLaps]
+      : teammateDriver
+        ? generateDriverDebriefLaps(prng, {
+            totalLaps,
+            baseLapS: baseCircuitS + eraOffsetS - carPerf * 0.12 + teammatePaceDeltaS,
+            tyreWearPerLap: clamp(0.084 * wearMult * (1.28 - tMgmt / 170), 0.045, 0.14),
+            consistency: teammateDriver.consistency,
+            pitLap: teammatePitLap,
+            startCompound,
+            secondCompound,
+          })
+        : [];
+
+  const pStats = summarizeLapSamples(playerLaps);
+  const tStats = summarizeLapSamples(teammateLaps);
+
+  return {
+    totalLaps,
+    playerDriverId: override?.playerDriverId ?? save.playerDriverId,
+    playerCode: override?.playerCode ?? playerRes?.driverCode ?? playerDriver?.code ?? 'DRV',
+    teammateDriverId: override?.teammateDriverId !== undefined ? override.teammateDriverId : teammateId,
+    teammateCode: override?.teammateCode !== undefined ? override.teammateCode : (teammateRes?.driverCode ?? teammateDriver?.code ?? null),
+    playerLaps,
+    teammateLaps,
+    playerBestLapS: override?.playerBestLapS !== undefined ? override.playerBestLapS : pStats.bestLapS,
+    teammateBestLapS: override?.teammateBestLapS !== undefined ? override.teammateBestLapS : tStats.bestLapS,
+    playerAvgLapS: override?.playerAvgLapS !== undefined ? override.playerAvgLapS : pStats.avgLapS,
+    teammateAvgLapS: override?.teammateAvgLapS !== undefined ? override.teammateAvgLapS : tStats.avgLapS,
+    playerEndTyreWear: override?.playerEndTyreWear ?? pStats.endTyreWear,
+    teammateEndTyreWear: override?.teammateEndTyreWear ?? tStats.endTyreWear,
+    playerStops: override?.playerStops ?? pStats.stops,
+    teammateStops: override?.teammateStops ?? tStats.stops,
+  };
+}
+
+/** Returns persisted debrief data for a round, or deterministically synthesizes one for older Phase 3 saves. */
+export function ensureRoundDebrief(
+  save: CareerSaveGame,
+  summary: CompletedRoundSummary,
+): RoundDebriefData {
+  if (summary.debrief && summary.debrief.playerLaps.length > 0) {
+    return summary.debrief;
+  }
+  return buildDeterministicRoundDebrief(
+    save,
+    summary.results,
+    summary.weather,
+    summary.seasonNumber,
+    summary.roundIndex,
+  );
+}
+
 /**
  * Records a completed race result (from either playable `/play?f1career=1` or deterministic sim),
  * awards Driver & Constructor points, pays prize/sponsor money, accrues PU wear, runs symmetric
@@ -328,7 +521,7 @@ export interface RaceFinishInputItem {
 export function recordRaceWeekendResult(
   save: CareerSaveGame,
   finishOrder: readonly RaceFinishInputItem[],
-  opts?: { weather?: 'dry' | 'wet' },
+  opts?: { weather?: 'dry' | 'wet'; debrief?: Partial<RoundDebriefData> },
 ): CareerSaveGame {
   const era = getEraConfig(save.eraId);
   const prng = DeterministicPrng.fromState(save.prngState);
@@ -442,14 +635,24 @@ export function recordRaceWeekendResult(
   const tdRes = maybeIssueMidSeasonTechnicalDirective(working, prng);
   working = tdRes.save;
 
+  const weather = opts?.weather ?? 'dry';
   const trackId = working.calendarTrackIds[working.currentRoundIndex] ?? working.calendarTrackIds[0] ?? 'rwanda_official_short';
+  const debrief = buildDeterministicRoundDebrief(
+    save,
+    results,
+    weather,
+    working.seasonNumber,
+    working.currentRoundIndex,
+    opts?.debrief,
+  );
   const summary: CompletedRoundSummary = {
     seasonNumber: working.seasonNumber,
     roundIndex: working.currentRoundIndex,
     trackId,
-    weather: opts?.weather ?? 'dry',
+    weather,
     technicalDirectiveIssuedId: tdRes.issued ? tdRes.issued.id : null,
     results,
+    debrief,
   };
 
   const winner = results[0];

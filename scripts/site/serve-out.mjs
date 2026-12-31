@@ -9,6 +9,7 @@ import { extname, join, normalize, resolve } from 'node:path';
 
 const ROOT = resolve(import.meta.dirname, '../..');
 const OUT_DIR = join(ROOT, 'out');
+const PUBLIC_DIR = join(ROOT, 'public');
 
 function parsePort(argv) {
   let port = Number.parseInt(process.env.PORT ?? '3000', 10);
@@ -56,6 +57,12 @@ function resolveFile(urlPath) {
   if (existsSync(htmlCandidate) && statSync(htmlCandidate).isFile()) return htmlCandidate;
   const indexCandidate = join(candidate, 'index.html');
   if (existsSync(indexCandidate) && statSync(indexCandidate).isFile()) return indexCandidate;
+
+  // Fallback to public/ so locally fetched dev content works without rebuilding out/
+  const publicCandidate = join(PUBLIC_DIR, safeRel);
+  if (publicCandidate.startsWith(PUBLIC_DIR) && existsSync(publicCandidate) && statSync(publicCandidate).isFile()) {
+    return publicCandidate;
+  }
   return null;
 }
 

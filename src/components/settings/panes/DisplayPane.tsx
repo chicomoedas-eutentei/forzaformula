@@ -12,6 +12,7 @@ import { DEFAULT_HUD_PRESET, type HudPreset } from "@/lib/settings/hud-layouts";
 import { SoftwareRenderNotice } from "@/components/menu/SoftwareRenderNotice";
 import { GtSimCard } from "../gt-sim-rows";
 import { TinyPedalCard } from "../tinypedal-rows";
+import { F1GraphicsOverhaulCard, F1HistoricalHudCard } from "../F1OverhaulSettingsCards";
 import {
   autoQuality,
   autoQualityMinScale,
@@ -152,6 +153,7 @@ export function GraphicsTab() {
           </Button>
         </SettingRow>
       </SettingsCard>
+      <F1GraphicsOverhaulCard />
     </>
   );
 }
@@ -241,11 +243,13 @@ export function HudLayoutTab() {
       <Disclosure moreLabel={tx("desktopLayouts")} lessLabel={tx("desktopLayouts")}>
         <HudLayoutCard phone />
       </Disclosure>
+      <F1HistoricalHudCard />
     </>
   ) : (
     <>
       <HudPlacementCard phone={false} />
       <HudLayoutCard phone={false} />
+      <F1HistoricalHudCard />
     </>
   );
 }

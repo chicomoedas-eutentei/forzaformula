@@ -122,6 +122,8 @@ export const KEY_CLASSES: Readonly<Record<string, KeyClass>> = {
   "librecorsa.ownRules": "device",
   // F1 career overhaul saves (src/career/persistence.ts): kept on this device only so older tabs never tombstone it
   "lc.f1CareerSave": "device",
+  // F1 historical HUD and broadcast visual preferences (src/lib/settings/f1-visual-settings.ts): device-local
+  "lc.f1VisualSettings": "device",
   // UI state
   "lc.mfd": "device",
   // The MFD's three pit stop plans (tyres and repair each)

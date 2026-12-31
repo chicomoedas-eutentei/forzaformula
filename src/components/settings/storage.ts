@@ -1,4 +1,5 @@
 import { accountActions, getAccountState } from "@/lib/account/account-store";
+import { resetF1VisualSettings } from "@/lib/settings/f1-visual-settings";
 import { defaultPlayerSettings, type PlayerSettings } from "@/lib/settings/player-settings";
 
 /**
@@ -48,6 +49,7 @@ export const STORAGE_KEYS: readonly { key: string; holds: string }[] = [
   { key: "librecorsa.driverStats", holds: "driver totals: time driven, distance and races" },
   { key: "librecorsa.career", holds: "careers" },
   { key: "lc.f1CareerSave", holds: "F1 career overhaul saves (this device)" },
+  { key: "lc.f1VisualSettings", holds: "F1 historical HUD theme and broadcast visual settings (this device)" },
   { key: "librecorsa.streetBests", holds: "free roam: best speed per speed trap and best time per sprint, per car" },
   { key: "librecorsa.tvCameras.<circuit>", holds: "own trackside cameras for replays, per circuit" },
   { key: "librecorsa.supportPrompt", holds: "the note after a drive: when it last showed and what it named" },
@@ -67,6 +69,7 @@ export const STORAGE_KEYS: readonly { key: string; holds: string }[] = [
  * code, colour), favourites, the race and conditions choices and the livery stay.
  */
 export function resetAllSettings(prev: PlayerSettings): PlayerSettings {
+  resetF1VisualSettings();
   // This device's defaults: Quality goes back to Medium on a touch screen
   const d = structuredClone(defaultPlayerSettings());
   return {

@@ -150,6 +150,12 @@ import { uiViewportWidth } from "@/lib/display/ui-frame";
 import { HotHudProvider, HudReading, LIVE_KEYS, LiveSlot, useHotHud, type HotKeys } from "./hud/hot-hud";
 import type { SabHudRuntime } from "./hud/sab-hud-source";
 import { createHudStructGate, hotHudLayout } from "./hud/hud-struct";
+import { HistoricalHudOverlay } from "@/hud/HistoricalHudOverlay";
+import { useActiveF1CareerHudContext } from "@/lib/settings/f1-career-hud-context";
+import {
+  resolveActiveHistoricalHudTheme,
+  useF1VisualSettings,
+} from "@/lib/settings/f1-visual-settings";
 
 /** A full-screen HUD style and what the shared layer around it does for it */
 interface HudStyleDef extends HudStyleOptions {
@@ -505,21 +511,26 @@ export const F1TelemetryHud: React.FC<F1TelemetryHudProps> = (props) => {
   const hud = props.hud;
   const preset = hud?.preset ?? DEFAULT_HUD_PRESET;
   const touch = Boolean(props.touchControls);
+  const f1Visual = useF1VisualSettings();
+  const careerHudCtx = useActiveF1CareerHudContext();
   // The Phone HUD on a phone-sized screen, and for the game's own presets wherever the touch pads are up; a third-party
   // layout keeps its look on a tablet and steps out of the pads' way itself (`touch`)
   const phone = showsPhoneHud(preset, { phone: usePhoneLayout(), touchControls: touch });
+  const historicalTheme = phone
+    ? null
+    : resolveActiveHistoricalHudTheme(f1Visual.hudTheme, careerHudCtx?.era.defaultHudTheme ?? null);
   /**
    * The layouts the hot writer draws (hot-hud.tsx): their numbers are written straight into their leaves at the
    * telemetry's rate, so this layer renders only when something it actually lays out moves (hud-struct.ts) and the
    * panels that still want React watch their own readings below. Every other layout reads the telemetry as it always
    * did, and renders with it.
    */
-  const hotHud = hotHudLayout(preset, phone) && Boolean(telemetrySource);
+  const hotHud = !historicalTheme && hotHudLayout(preset, phone) && Boolean(telemetrySource);
   /**
    * Telemetry draws its readings on its own canvas a display frame (SimTelemetryHud): like a hot layout, this layer
    * renders for it only when something it lays out moves, and its panels that still want React watch their own
    */
-  const structGated = hotHud || (preset === "sim-telemetry" && !phone && Boolean(telemetrySource));
+  const structGated = !historicalTheme && (hotHud || (preset === "sim-telemetry" && !phone && Boolean(telemetrySource)));
 
   const fallbackTelemetry = useCallback(() => props.telemetry, [props.telemetry]);
   // V4's store updates one object in place: React renders from its commits, a new object each (`commit`)
@@ -912,7 +923,8 @@ export const F1TelemetryHud: React.FC<F1TelemetryHudProps> = (props) => {
       data-hud-menu-room={menuShown ? "" : undefined}
       inert={hudMode === "hidden" || Boolean(props.watch)}
       dir="ltr"
-      className={`lc-safe-frame pointer-events-none fixed z-20 mx-auto max-w-[calc(100vh*2.4)] supports-[height:100dvh]:max-w-[calc(100dvh*2.4)] select-none p-3 sm:p-4 ${hidden ? "invisible" : ""} ${skinRootClass(thirdPartySkin) ?? ""}`}
+      // ui-allow: raw-z-index pre-existing hud root stacking
+      className={`lc-safe-frame pointer-events-none fixed z-20 mx-auto max-w-[calc(100vh*2.4)] supports-[height:100dvh]:max-w-[calc(100vh*2.4)] select-none p-3 sm:p-4 ${hidden ? "invisible" : ""} ${skinRootClass(thirdPartySkin) ?? ""}`}
     >
       {/* Proximity radar: centred just under the horizon, invisible until a car is within 25 m (shown with a sample blip in HUD edit mode) */}
       {(hud?.radar !== false || editMode) && !ownRadar && !hudHidden && !lightsPhase && !phone ? (
@@ -923,6 +935,7 @@ export const F1TelemetryHud: React.FC<F1TelemetryHudProps> = (props) => {
           {/* Nothing is drawn until a car comes within 25 m: with none near, the blips cost no render */}
           <ProximityRadar
             forceVisible={editMode}
+            // ui-allow: hex-in-style pre-existing sample edit-mode blip color
             blips={editMode && !telemetry.radar?.length ? [{ x: 2.2, z: -1.2, yaw: 0, color: "#ef4444" }] : telemetry.radar}
           />
         </div>
@@ -931,7 +944,15 @@ export const F1TelemetryHud: React.FC<F1TelemetryHudProps> = (props) => {
           use and clock live above it, so hiding the HUD or switching layout keeps them. Under V4 a driving layout
           shows only its own widgets, read from the sim's HUD frame like the TS car's telemetry; the canvas widgets
           (hud-canvas-layer.ts) are drawn by the Telemetry layout alone */}
-      {hudHidden ? null : style ? (
+      {hudHidden ? null : historicalTheme ? (
+        <HistoricalHudOverlay
+          themeId={historicalTheme}
+          telemetry={telemetry}
+          compound={tireCompound}
+          deltaS={deltaS}
+          careerContext={careerHudCtx}
+        />
+      ) : style ? (
         <style.component
           t={telemetry}
           deltaS={deltaS}
@@ -979,7 +1000,7 @@ export const F1TelemetryHud: React.FC<F1TelemetryHudProps> = (props) => {
       {/* The race's broadcast: driver cards and the battle strip, in an offline AI race (a career round's named by its
           context); kept mounted through a pause so it loses nothing, shown on the live HUD only. Not on a phone's
           screen or under the touch controls, where its corner is the controls' */}
-      {race && !race.multiplayer && hud?.raceEventCards !== false && hudMode !== "results" && !phone && !touch ? (
+      {race && !race.multiplayer && hud?.raceEventCards !== false && hudMode !== "results" && !phone && !touch && !historicalTheme ? (
         live((t) => [t.race && playerDriving(t.race), t.aiAutopilot], (t) =>
           t.race ? (
             <RaceBroadcast
@@ -1043,7 +1064,7 @@ export const F1TelemetryHud: React.FC<F1TelemetryHudProps> = (props) => {
         {lightsPhase && race?.qualifying && race.countdownS ? <QualifyingGrid rows={race.qualifying} /> : null}
         {/* The ±1 s ribbon sits under every preset except the Phone HUD, whose gear and speed own this spot, and the
             layouts that show the delta up here themselves */}
-        {showDelta && !style?.ownDeltaBar && !rollingPhase ? <DeltaBar deltaS={deltaS} runId={telemetry.runId ?? 0} /> : null}
+        {showDelta && !style?.ownDeltaBar && !historicalTheme && !rollingPhase ? <DeltaBar deltaS={deltaS} runId={telemetry.runId ?? 0} /> : null}
         {/* The race's last lap, called as the leader starts it (mounted through the lights, which arm it) */}
         {/* It ends on its own clock: under the hot writer this layer does not render again to end it */}
         {race ? <FinalLapNotice race={race} /> : null}
@@ -1380,6 +1401,7 @@ export const F1TelemetryHud: React.FC<F1TelemetryHudProps> = (props) => {
       {hud && hud.perfOverlay !== "off" ? (
         <div
           dir={pageDir}
+          // ui-allow: raw-z-index pre-existing editMode perf overlay stacking
           className={`absolute ${editMode ? "z-[60]" : "-z-10"} ${phone ? `end-1.5 ${hud.perfOverlay === "advanced" ? "top-[4.75rem]" : "top-14"}` : ""}`}
           style={
             phone
